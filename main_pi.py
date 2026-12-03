@@ -161,13 +161,12 @@ model_nano = YOLO('yolov8n.pt')
 model_medium = YOLO('yolov8m.pt')
 
 
-# --- Ρυθμίσεις ανίχνευσης (weighted voting ensemble) ---
+# --- Ρυθμίσεις ανίχνευσης (soft voting ensemble) ---
 USE_CLAHE = True            # εξισορρόπηση φωτισμού πριν το inference
 USE_SHADOW_CHECK = True     # αγνόηση ανιχνεύσεων που μοιάζουν με σκιά
-CONF_NANO = 0.25            # κατώφλι εμπιστοσύνης YOLOv8n
-CONF_MEDIUM = 0.42          # κατώφλι εμπιστοσύνης YOLOv8m
-MODEL_WEIGHTS = {"nano": 0.4, "medium": 0.6}   # βάρος κάθε μοντέλου στην ψηφοφορία
-VOTE_THRESHOLD = 0.5        # άθροισμα ψήφων από το οποίο μια θέση θεωρείται Taken
+CONF_MIN = 0.05             # τα μοντέλα κρατούν και τις «αδύναμες» ανιχνεύσεις· αποφασίζει το soft voting
+SOFT_THRESHOLD = 0.16       # Taken όταν ο μέσος όρος των πιθανοτήτων YOLOv8n και YOLOv8m είναι >= 0.16
+                            # (κατώφλι από την αξιολόγηση: μάθηση στο σκηνικό 1, έλεγχος στο σκηνικό 2)
 
 
 def apply_clahe(frame):
@@ -190,23 +189,25 @@ def is_likely_shadow(frame, x1, y1, x2, y2, edge_density_threshold=0.02):
     return cv2.countNonZero(edges) / edges.size < edge_density_threshold
 
 
-def register_votes(results, weight, vote_scores, polys, frame):
-    """Κάθε μοντέλο ψηφίζει το πολύ μία φορά ανά θέση (το βάρος του προστίθεται στη θέση
-    όπου πέφτει το κέντρο μιας ανίχνευσης)."""
-    voted = set()
+def spot_confidences(results, polys, frame):
+    """Για κάθε θέση: η μέγιστη εμπιστοσύνη ανίχνευσης του μοντέλου με κέντρο μέσα στη θέση
+    (0 αν δεν υπάρχει). Ίδια λογική με το extract_features.py της αξιολόγησης."""
+    probs = [0.0] * len(polys)
     for r in results:
-        for box in r.boxes.xyxy.cpu().numpy():
-            x1, y1, x2, y2 = box
+        boxes = r.boxes.xyxy.cpu().numpy()
+        confs = r.boxes.conf.cpu().numpy()
+        for (x1, y1, x2, y2), conf in zip(boxes, confs):
             box_width, box_height = x2 - x1, y2 - y1
             if box_width < 30 or box_height < 30 or box_width > 350 or box_height > 350:
                 continue
             center = (float(x1 + box_width / 2), float(y1 + box_height / 2))
             for index, poly in enumerate(polys):
                 if cv2.pointPolygonTest(poly, center, False) >= 0:
-                    if index not in voted and not (USE_SHADOW_CHECK and is_likely_shadow(frame, x1, y1, x2, y2)):
-                        vote_scores[index] += weight
-                        voted.add(index)
+                    conf = float(conf)
+                    if conf > probs[index] and not (USE_SHADOW_CHECK and is_likely_shadow(frame, x1, y1, x2, y2)):
+                        probs[index] = conf
                     break
+    return probs
 
 # ==========================================
 # 2. ΡΥΘΜΙΣΕΙΣ ΚΑΜΕΡΑΣ (USB WEBCAM)
@@ -282,19 +283,18 @@ try:
 
         # --- Μηχανισμός Εξοικονόμησης Πόρων & YOLO ---
         if frame_count % FRAME_SKIP == 0:
-            vote_scores = [0.0] * len(spots_snapshot)
             frame_for_detection = apply_clahe(frame) if USE_CLAHE else frame
 
             t_start = time.monotonic()
-            results_n = model_nano.predict(frame_for_detection, conf=CONF_NANO, verbose=False)
-            results_m = model_medium.predict(frame_for_detection, conf=CONF_MEDIUM, verbose=False)
+            results_n = model_nano.predict(frame_for_detection, conf=CONF_MIN, verbose=False)
+            results_m = model_medium.predict(frame_for_detection, conf=CONF_MIN, verbose=False)
             t_infer = time.monotonic() - t_start
 
-            register_votes(results_n, MODEL_WEIGHTS["nano"], vote_scores, current_polys, frame)
-            register_votes(results_m, MODEL_WEIGHTS["medium"], vote_scores, current_polys, frame)
-
-            yolo_detections = [score >= VOTE_THRESHOLD for score in vote_scores]
-            print(f"⏱️ inference: {t_infer:.2f}s | votes: {[round(s, 1) for s in vote_scores]}")
+            p_nano = spot_confidences(results_n, current_polys, frame)
+            p_medium = spot_confidences(results_m, current_polys, frame)
+            scores = [(pn + pm) / 2 for pn, pm in zip(p_nano, p_medium)]   # soft voting
+            yolo_detections = [s >= SOFT_THRESHOLD for s in scores]
+            print(f"⏱️ inference: {t_infer:.2f}s | scores: {[round(s, 2) for s in scores]}")
 
             if awaiting_first:
                 spot_states = yolo_detections
