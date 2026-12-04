@@ -157,15 +157,30 @@ last_sent_time = 0
 # 1. ΦΟΡΤΩΣΗ ΜΟΝΤΕΛΩΝ ΜΗΧΑΝΙΚΗΣ ΜΑΘΗΣΗΣ
 # ==========================================
 print("Φόρτωση Ensemble Μοντέλων...")
-model_nano = YOLO('yolov8n.pt')
-model_medium = YOLO('yolov8m.pt')
+IMGSZ_NANO = 1280           # multi-resolution ensemble: το nano βλέπει την εικόνα σε μεγαλύτερη ανάλυση
+IMGSZ_MEDIUM = 640          # το medium στην κανονική ανάλυση (ακριβότερο μοντέλο)
+
+
+def load_model(pt_file, imgsz):
+    """Φορτώνει την έκδοση NCNN (πολύ ταχύτερη στο Raspberry Pi) αν υπάρχει,
+    αλλιώς το αρχικό μοντέλο PyTorch."""
+    folder = f"{os.path.splitext(pt_file)[0]}_{imgsz}_ncnn_model"
+    if os.path.isdir(folder):
+        print(f"🧠 {folder} (NCNN, imgsz={imgsz})")
+        return YOLO(folder, task="detect")
+    print(f"⚠️ Δεν βρέθηκε το {folder}: χρησιμοποιείται το {pt_file} (PyTorch, πιο αργό).")
+    return YOLO(pt_file)
+
+
+model_nano = load_model("yolov8n.pt", IMGSZ_NANO)
+model_medium = load_model("yolov8m.pt", IMGSZ_MEDIUM)
 
 
 # --- Ρυθμίσεις ανίχνευσης (soft voting ensemble) ---
 USE_CLAHE = True            # εξισορρόπηση φωτισμού πριν το inference
 USE_SHADOW_CHECK = True     # αγνόηση ανιχνεύσεων που μοιάζουν με σκιά
 CONF_MIN = 0.05             # τα μοντέλα κρατούν και τις «αδύναμες» ανιχνεύσεις· αποφασίζει το soft voting
-SOFT_THRESHOLD = 0.16       # Taken όταν ο μέσος όρος των πιθανοτήτων YOLOv8n και YOLOv8m είναι >= 0.16
+SOFT_THRESHOLD = 0.2        # Taken όταν ο μέσος όρος των πιθανοτήτων YOLOv8n (1280) και YOLOv8m (640) είναι >= 0.2
                             # (κατώφλι από την αξιολόγηση: μάθηση στο σκηνικό 1, έλεγχος στο σκηνικό 2)
 
 
@@ -286,8 +301,8 @@ try:
             frame_for_detection = apply_clahe(frame) if USE_CLAHE else frame
 
             t_start = time.monotonic()
-            results_n = model_nano.predict(frame_for_detection, conf=CONF_MIN, verbose=False)
-            results_m = model_medium.predict(frame_for_detection, conf=CONF_MIN, verbose=False)
+            results_n = model_nano.predict(frame_for_detection, conf=CONF_MIN, imgsz=IMGSZ_NANO, verbose=False)
+            results_m = model_medium.predict(frame_for_detection, conf=CONF_MIN, imgsz=IMGSZ_MEDIUM, verbose=False)
             t_infer = time.monotonic() - t_start
 
             p_nano = spot_confidences(results_n, current_polys, frame)

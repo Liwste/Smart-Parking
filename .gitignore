@@ -4,3 +4,4 @@ __pycache__/
 spots.json
 
 *.pt
+*_ncnn_model/
