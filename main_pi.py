@@ -126,6 +126,8 @@ def on_message(client, userdata, msg):
     elif msg.topic == MQTT_TOPIC_CONFIG:
         try:
             raw = json.loads(msg.payload.decode("utf-8"))
+            if not isinstance(raw, list) or len(raw) > 64:
+                raise ValueError("οι ρυθμίσεις πρέπει να είναι λίστα με το πολύ 64 θέσεις")
             new_spots = [normalize_spot(s) for s in raw]
             with spots_lock:
                 parking_spots = new_spots
@@ -237,6 +239,8 @@ CONFIRM_TAKEN = 2   # διαδοχικές ανιχνεύσεις για Free ->
 CONFIRM_FREE = 3    # διαδοχικές ανιχνεύσεις για Taken -> Free
 change_counts = []        # πόσες διαδοχικές φορές η ανίχνευση διαφωνεί με την τρέχουσα κατάσταση
 awaiting_first = True     # μέχρι την πρώτη πραγματική ανίχνευση δεν δημοσιεύουμε
+MAX_READ_FAILURES = 20    # ~10 s χωρίς εικόνα -> τερματισμός, το systemd ξαναξεκινά το πρόγραμμα
+read_failures = 0
 
 cap = cv2.VideoCapture(CAMERA_INDEX)
 cap.set(cv2.CAP_PROP_FRAME_WIDTH, WIDTH)
@@ -266,9 +270,14 @@ try:
     while cap.isOpened():
         success, frame = cap.read()
         if not success:
+            read_failures += 1
             print("⚠️ Αποτυχία ανάγνωσης frame — επανάληψη...")
+            if read_failures >= MAX_READ_FAILURES:
+                print("❌ Η κάμερα δεν δίνει εικόνα: τερματισμός, το systemd θα ξαναξεκινήσει το πρόγραμμα.")
+                break
             time.sleep(0.5)
             continue
+        read_failures = 0
 
         frame = cv2.resize(frame, (WIDTH, HEIGHT))
         h_curr, w_curr = frame.shape[:2]
