@@ -1,0 +1,18 @@
+[Unit]
+Description=Smart Parking - Edge AI node (main_pi.py)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=stelios
+SupplementaryGroups=video
+WorkingDirectory=/home/stelios/Smart-Parking
+Environment=PYTHONUNBUFFERED=1
+ExecStartPre=/bin/sh -c 'until getent hosts broker.hivemq.com >/dev/null 2>&1; do sleep 3; done'
+ExecStart=/home/stelios/parking-env/bin/python -u main_pi.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
